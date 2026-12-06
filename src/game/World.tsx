@@ -1,0 +1,230 @@
+import { useEffect, useMemo, useRef } from 'react'
+import { Canvas, useFrame } from '@react-three/fiber'
+import * as THREE from 'three'
+import { useGameStore, type Zone } from './store'
+
+type Obstacle = { p: [number, number, number]; w: number }
+type TowerData = Obstacle & { h: number; c: string; s: number }
+type LookInput = React.MutableRefObject<{ x: number; y: number }>
+type WorldProps = { input: React.MutableRefObject<{ x: number; y: number }>; look?: LookInput }
+type PlayerProps = WorldProps & { obstacles: Obstacle[]; zone: Zone; look: LookInput }
+
+function Tower({ position, height, width, color, seed = 0 }: { position: [number, number, number]; height: number; width: number; color: string; seed?: number }) {
+  const windows = useMemo(() => Array.from({ length: Math.max(2, Math.floor(height / 0.8)) }, (_, i) => i), [height])
+  return <group position={position}>
+    <mesh position={[0, height / 2, 0]}><boxGeometry args={[width, height, width]} /><meshStandardMaterial color="#111d2d" metalness={0.48} roughness={0.42} /></mesh>
+    <mesh position={[0, height / 2, width / 2 + .012]}><planeGeometry args={[width * .78, height * .9]} /><meshBasicMaterial color={color} transparent opacity={0.10} /></mesh>
+    {windows.map((i) => <mesh key={i} position={[0, .45 + i * .8, width / 2 + .025]}><planeGeometry args={[width * .58, .025]} /><meshBasicMaterial color={i % 3 === seed % 3 ? '#61e7fa' : '#476780'} transparent opacity={i % 3 === seed % 3 ? .7 : .28} /></mesh>)}
+    <mesh position={[0, height + .04, 0]}><boxGeometry args={[width * .25, .08, width * .25]} /><meshBasicMaterial color={color} /></mesh>
+  </group>
+}
+function Beacon({ position, color = '#43d9eb' }: { position: [number, number, number]; color?: string }) {
+  const ring = useRef<THREE.Mesh>(null)
+  useFrame(({ clock }) => { if (ring.current) ring.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 2) * .09) })
+  return <group position={position}>
+    <mesh ref={ring} position={[0, .06, 0]} rotation={[-Math.PI / 2, 0, 0]}><ringGeometry args={[.35, .44, 32]} /><meshBasicMaterial color={color} transparent opacity={.9} side={THREE.DoubleSide} /></mesh>
+    <mesh position={[0, .75, 0]}><cylinderGeometry args={[.008, .008, 1.35, 8]} /><meshBasicMaterial color={color} transparent opacity={.5} /></mesh>
+    <mesh position={[0, 1.45, 0]}><octahedronGeometry args={[.16]} /><meshBasicMaterial color={color} wireframe /></mesh>
+    <pointLight position={[0, .4, 0]} color={color} intensity={1.2} distance={3} />
+  </group>
+}
+function Player({ input, obstacles, zone, look }: PlayerProps) {
+  const group = useRef<THREE.Group>(null)
+  const lastSave = useRef(0)
+  const cameraMode = useGameStore((s) => s.camera)
+  const currentZone = useGameStore((s) => s.zone), floor = useGameStore((s) => s.floor), initial = useGameStore((s) => s.position)
+  const setPosition = useGameStore((s) => s.setPosition)
+  const lastSavedPosition = useRef(initial)
+  useFrame((state, delta) => {
+    const avatar = group.current
+    if (!avatar) return
+    const { x, y } = input.current
+    const speed = 3.4
+    if (Math.abs(x) + Math.abs(y) > .03) {
+      const dx = x * speed * delta, dz = y * speed * delta
+      const blocked = (px: number, pz: number) => {
+        if (zone === 'headquarters' || zone === 'institute') return Math.abs(px) > 4.1 || Math.abs(pz) > 4.1
+        return obstacles.some((building) => Math.abs(px - building.p[0]) < building.w / 2 + .28 && Math.abs(pz - building.p[2]) < building.w / 2 + .28)
+      }
+      const nextX = THREE.MathUtils.clamp(avatar.position.x + dx, -8, 8)
+      const nextZ = THREE.MathUtils.clamp(avatar.position.z + dz, -8, 8)
+      if (!blocked(nextX, nextZ)) avatar.position.set(nextX, 0, nextZ)
+      else {
+        if (!blocked(nextX, avatar.position.z)) avatar.position.x = nextX
+        if (!blocked(avatar.position.x, nextZ)) avatar.position.z = nextZ
+      }
+      avatar.rotation.y = THREE.MathUtils.damp(avatar.rotation.y, Math.atan2(x, y), 8, delta)
+    }
+    const yaw = look.current.x
+    const pitch = look.current.y
+    const distance = cameraMode === 'first' ? .08 : 5.5
+    const target = new THREE.Vector3(avatar.position.x + Math.sin(yaw) * distance, cameraMode === 'first' ? 1.62 - pitch * 2 : 3.2 - pitch * 2, avatar.position.z + Math.cos(yaw) * distance)
+    state.camera.position.lerp(target, 1 - Math.exp(-4 * delta))
+    const focusDistance = cameraMode === 'first' ? 4 : 1.5
+    state.camera.lookAt(new THREE.Vector3(avatar.position.x - Math.sin(yaw) * focusDistance, (cameraMode === 'first' ? 1.6 : 1.15) - pitch * 3, avatar.position.z - Math.cos(yaw) * focusDistance))
+    lastSave.current += delta
+    if (lastSave.current > .35) {
+      if (Math.hypot(avatar.position.x - lastSavedPosition.current.x, avatar.position.z - lastSavedPosition.current.z) > .08) {
+        setPosition(avatar.position.x, avatar.position.z)
+        lastSavedPosition.current = { x: avatar.position.x, z: avatar.position.z }
+      }
+      lastSave.current = 0
+    }
+  })
+  useEffect(() => { if (group.current && Math.hypot(group.current.position.x - initial.x, group.current.position.z - initial.z) > .35) group.current.position.set(initial.x, 0, initial.z); lastSavedPosition.current = initial }, [currentZone, floor, initial])
+  return <group ref={group} visible={cameraMode === 'third'}>
+    <mesh position={[0, .82, 0]}><capsuleGeometry args={[.25, .68, 5, 10]} /><meshStandardMaterial color="#172a3d" metalness={.65} roughness={.34} /></mesh>
+    <mesh position={[0, 1.37, -.02]}><sphereGeometry args={[.19, 16, 12]} /><meshStandardMaterial color="#ced9e3" metalness={.6} roughness={.3} /></mesh>
+    <mesh position={[0, 1.37, -.185]}><sphereGeometry args={[.09, 12, 8]} /><meshBasicMaterial color="#45dff1" /></mesh>
+    <mesh position={[0, .78, .28]}><boxGeometry args={[.26, .5, .025]} /><meshBasicMaterial color="#54e6f5" transparent opacity={.8} /></mesh>
+    <pointLight position={[0, 1.1, 0]} color="#31cae5" intensity={.7} distance={2.7} />
+  </group>
+}
+
+function Interior({ zone, floor }: { zone: Zone; floor: number }) {
+  const placedFurniture = useGameStore(s => s.furnitureItems).filter(item => item.floor === floor)
+  const tint = zone === 'institute' ? '#51a8b9' : floor === 2 ? '#5cdec9' : floor === 4 ? '#eccb8d' : '#61dce9'
+  return <group>
+    <mesh position={[0, -.12, 0]}><boxGeometry args={[9, .25, 9]} /><meshStandardMaterial color={zone === 'institute' ? '#162b36' : '#152431'} metalness={.3} roughness={.57} /></mesh>
+    <mesh position={[0, 2.8, -4.45]}><boxGeometry args={[9, 5.8, .16]} /><meshStandardMaterial color="#122330" metalness={.38} roughness={.45} /></mesh>
+    <mesh position={[-4.4, 2.7, 0]}><boxGeometry args={[.16, 5.5, 9]} /><meshStandardMaterial color="#192d39" metalness={.32} /></mesh>
+    <mesh position={[4.4, 2.7, 0]}><boxGeometry args={[.16, 5.5, 9]} /><meshStandardMaterial color="#192d39" metalness={.32} /></mesh>
+    <mesh position={[0, 5.6, 0]}><boxGeometry args={[8.8, .12, 8.8]} /><meshStandardMaterial color="#172c38" /></mesh>
+    <mesh position={[0, 3, -4.34]}><planeGeometry args={[6.8, 3.8]} /><meshBasicMaterial color="#173543" /></mesh>
+    {[-2.3, 0, 2.3].map((x) => <group key={x} position={[x, 2.7, -4.22]}>
+      <mesh><planeGeometry args={[1.95, 3.5]} /><meshBasicMaterial color={x === 0 ? '#29616d' : '#15323e'} transparent opacity={.83} /></mesh>
+      <mesh position={[0, 0, .03]}><boxGeometry args={[.025, 3.75, .04]} /><meshBasicMaterial color={tint} transparent opacity={.5} /></mesh>
+      <mesh position={[0, 0, .04]}><planeGeometry args={[1.7, .016]} /><meshBasicMaterial color={tint} transparent opacity={.5} /></mesh>
+    </group>)}
+    <mesh position={[0, 5.2, 0]}><boxGeometry args={[8.5, .025, 8.5]} /><meshBasicMaterial color="#31505b" /></mesh>
+    <mesh position={[0, 5.2, 0]}><pointLight color={tint} intensity={zone === 'institute' ? 1.4 : 1.1} distance={14} /></mesh>
+    <mesh position={[0, 4.9, -2.7]}><boxGeometry args={[3.2, .025, .025]} /><meshBasicMaterial color={tint} /></mesh>
+    <mesh position={[0, .02, 0]}><gridHelper args={[8.8, 22, '#31505c', '#1c3542']} /></mesh>
+    <group position={[0, 0, -1.65]}>
+      <mesh position={[0, .7, 0]}><boxGeometry args={[zone === 'institute' ? 2.2 : 1.8, 1.2, .65]} /><meshStandardMaterial color={zone === 'institute' ? '#27414a' : '#253b48'} metalness={.66} roughness={.3} /></mesh>
+      <mesh position={[0, 1.42, -.06]}><boxGeometry args={[1.66, .32, .08]} /><meshBasicMaterial color={zone === 'institute' ? '#65cce0' : tint} transparent opacity={.8} /></mesh>
+      <mesh position={[0, 1.53, -.1]}><planeGeometry args={[1.2, .17]} /><meshBasicMaterial color="#dcf9fa" transparent opacity={.75} /></mesh>
+      <mesh position={[0, .08, .4]} rotation={[-Math.PI / 2, 0, 0]}><ringGeometry args={[.55, .7, 32]} /><meshBasicMaterial color={tint} transparent opacity={.7} side={THREE.DoubleSide} /></mesh>
+      <pointLight position={[0, 1.8, .4]} color={tint} intensity={1.3} distance={4} />
+    </group>
+    {zone === 'headquarters' && floor === 3 && <group position={[-2.4, 1.3, -3.7]}><mesh><boxGeometry args={[1.7, 2.2, .12]} /><meshStandardMaterial color="#28414b" /></mesh>{[-.55, 0, .55].map(x => <mesh key={x} position={[x, .1, .08]}><planeGeometry args={[.38, 1.1]} /><meshBasicMaterial color="#57c9d6" transparent opacity={.55} /></mesh>)}</group>}
+    {zone === 'headquarters' && floor === 2 && <group position={[-2.2, .55, -2.7]}><mesh><boxGeometry args={[1.3, .8, .7]} /><meshStandardMaterial color="#25414a" metalness={.45} /></mesh><mesh position={[0, .44, -.1]}><boxGeometry args={[1.12, .035, .5]} /><meshBasicMaterial color="#66dcca" /></mesh></group>}
+    {zone === 'headquarters' && floor === 1 && <group position={[-2, 0, -2.5]}><mesh position={[0, .9, 0]}><cylinderGeometry args={[.45, .65, 1.8, 8]} /><meshStandardMaterial color="#223b4a" metalness={.75} /></mesh><mesh position={[0, 1.95, 0]}><octahedronGeometry args={[.52]} /><meshBasicMaterial color="#49d4e5" wireframe /></mesh><pointLight position={[0, 1.8, 0]} color="#38d9eb" intensity={1.4} distance={3}/></group>}
+    {zone === 'headquarters' && floor === 3 && <group position={[2.1, .4, -2.8]}><mesh><boxGeometry args={[1.35, .8, .5]} /><meshStandardMaterial color="#253842" /></mesh><mesh position={[0, .5, -.12]}><boxGeometry args={[1.1, .035, .25]} /><meshBasicMaterial color="#b3dbdc" /></mesh></group>}
+    {zone === 'headquarters' && floor === 4 && <group position={[-2.5, 0, -2.6]}><mesh position={[0, 1.35, 0]}><cylinderGeometry args={[.12, .18, 2.7, 12]} /><meshStandardMaterial color="#344d58" metalness={.7} /></mesh><mesh position={[0, 2.8, 0]}><torusGeometry args={[.75, .045, 8, 36]} /><meshBasicMaterial color="#e5cc91" /></mesh><mesh position={[0, 2.8, 0]}><sphereGeometry args={[.14, 16, 12]} /><meshBasicMaterial color="#e5cc91" /></mesh><pointLight position={[0, 2.7, 0]} color="#e8c983" intensity={2} distance={5}/></group>}
+    {zone === 'institute' && <group position={[2.3, 1.1, -3.6]}><mesh><boxGeometry args={[1.45, 2, .12]} /><meshStandardMaterial color="#31444b" /></mesh>{[-.4, 0, .4].map(x => <mesh key={x} position={[x, 0, .08]}><planeGeometry args={[.24, 1.25]} /><meshBasicMaterial color="#9baf9e" transparent opacity={.6} /></mesh>)}</group>}
+    <Beacon position={[0, 0, -1.65]} color={tint} />
+    <mesh position={[0, .02, 3.2]}><boxGeometry args={[2.3, .03, .7]} /><meshStandardMaterial color="#243943" /></mesh>
+    <group position={[0, 0, 3.15]}><mesh position={[0, 1.15, 0]}><cylinderGeometry args={[.12, .12, 2.3, 12]} /><meshStandardMaterial color="#516b73" metalness={.7}/></mesh><mesh position={[0, 2.2, 0]}><torusGeometry args={[.43, .04, 8, 24]}/><meshBasicMaterial color="#62dce4"/></mesh><pointLight position={[0, 1, 0]} color="#60dce7" intensity={.6} distance={3}/></group>
+    <mesh position={[0, .35, -4.2]}><planeGeometry args={[6.6, 3.9]} /><meshBasicMaterial color="#87dddf" transparent opacity={.09} /></mesh>
+    <mesh position={[0, 5.15, -4.18]}><planeGeometry args={[3.6, .22]} /><meshBasicMaterial color={tint} transparent opacity={.75} /></mesh>
+    <mesh position={[-3.7, 4.4, -4.18]}><planeGeometry args={[.9, .13]} /><meshBasicMaterial color="#7fb8bd" transparent opacity={.7}/></mesh>
+    <mesh position={[3.7, 4.4, -4.18]}><planeGeometry args={[.9, .13]} /><meshBasicMaterial color="#7fb8bd" transparent opacity={.7}/></mesh>
+    {floor === 4 && zone === 'headquarters' && <><mesh position={[-4.22, .8, 0]}><boxGeometry args={[.18, 1.6, 8.4]}/><meshStandardMaterial color="#253c46"/></mesh><mesh position={[4.22, .8, 0]}><boxGeometry args={[.18, 1.6, 8.4]}/><meshStandardMaterial color="#253c46"/></mesh></>}
+    <mesh position={[0, .035, 0]}><ringGeometry args={[.61, .68, 32]}/><meshBasicMaterial color={tint} transparent opacity={.4} side={THREE.DoubleSide}/></mesh>
+    <mesh position={[0, 4.5, -4.12]}><planeGeometry args={[4.5, .3]}/><meshBasicMaterial color="#d6eced" transparent opacity={.7}/></mesh>
+    <mesh position={[0, .03, 0]}><cylinderGeometry args={[.1, .1, .03, 12]}/><meshBasicMaterial color={tint}/></mesh>
+    <mesh position={[0, 5.3, 0]}><sphereGeometry args={[.05, 8, 8]}/><meshBasicMaterial color="#edfafa"/></mesh>
+    <mesh position={[0, .1, 2.6]}><boxGeometry args={[.04, .2, .04]}/><meshBasicMaterial color={tint}/></mesh>
+    <mesh position={[0, .1, -3.7]}><boxGeometry args={[.04, .2, .04]}/><meshBasicMaterial color={tint}/></mesh>
+    <mesh position={[0, .015, 0]}><boxGeometry args={[.06, .025, 2.6]}/><meshBasicMaterial color={tint} transparent opacity={.35}/></mesh>
+    <mesh position={[0, 2.9, 0]}><pointLight color={tint} intensity={.5} distance={6}/></mesh>
+    <mesh position={[0, 5.05, 0]}><boxGeometry args={[6.8, .018, .018]}/><meshBasicMaterial color={tint} transparent opacity={.75}/></mesh>
+    <mesh position={[-4.25, 2.2, -4.25]}><boxGeometry args={[.15, 4.4, .15]}/><meshStandardMaterial color="#54707b"/></mesh>
+    <mesh position={[4.25, 2.2, -4.25]}><boxGeometry args={[.15, 4.4, .15]}/><meshStandardMaterial color="#54707b"/></mesh>
+    <mesh position={[-4.25, 2.2, 4.25]}><boxGeometry args={[.15, 4.4, .15]}/><meshStandardMaterial color="#54707b"/></mesh>
+    <mesh position={[4.25, 2.2, 4.25]}><boxGeometry args={[.15, 4.4, .15]}/><meshStandardMaterial color="#54707b"/></mesh>
+    {zone === 'headquarters' && placedFurniture.map(item => <group key={item.id} position={[item.x, 0, item.z]}>
+      {item.kind === 'plant' && <><mesh position={[0, .18, 0]}><cylinderGeometry args={[.2, .25, .36, 10]}/><meshStandardMaterial color="#8f755d"/></mesh><mesh position={[0, .63, 0]}><coneGeometry args={[.32, .8, 7]}/><meshStandardMaterial color="#397365"/></mesh><mesh position={[0, 1.05, 0]}><coneGeometry args={[.22, .55, 7]}/><meshStandardMaterial color="#548b73"/></mesh></>}
+      {item.kind === 'lamp' && <><mesh position={[0, .6, 0]}><cylinderGeometry args={[.035, .05, 1.2, 8]}/><meshStandardMaterial color="#b69b65" metalness={.65}/></mesh><mesh position={[0, 1.25, 0]}><sphereGeometry args={[.19, 12, 10]}/><meshBasicMaterial color="#f2dba7"/></mesh><pointLight position={[0, 1.2, 0]} color="#e7cc8e" intensity={.5} distance={2}/></>}
+      {item.kind === 'chair' && <><mesh position={[0, .48, .05]}><boxGeometry args={[.62, .14, .58]}/><meshStandardMaterial color="#3c5863"/></mesh><mesh position={[0, .85, -.19]}><boxGeometry args={[.62, .65, .13]}/><meshStandardMaterial color="#314a54"/></mesh>{[-.22,.22].map(x=> <mesh key={x} position={[x,.22,.12]}><cylinderGeometry args={[.035,.035,.45,6]}/><meshStandardMaterial color="#70858a"/></mesh>)}</>}
+      {item.kind === 'shelf' && <><mesh position={[0, .85, 0]}><boxGeometry args={[.95, 1.7, .3]}/><meshStandardMaterial color="#344b55"/></mesh>{[-.48,-.05,.38].map(y => <mesh key={y} position={[0,y, .17]}><boxGeometry args={[.8,.035,.2]}/><meshBasicMaterial color="#83b9be"/></mesh>)}</>}
+    </group>)}
+  </group>
+}
+
+function CentralDistrict({ towers }: { towers: TowerData[] }) {
+  return <>
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -.08, 0]}><planeGeometry args={[80, 80]} /><meshStandardMaterial color="#0b1523" roughness={.87} /></mesh>
+    <gridHelper args={[80, 50, '#1c5265', '#182a3c']} position={[0, -.055, 0]} />
+    <mesh position={[0, -.01, 0]}><boxGeometry args={[4.8, .14, 12]} /><meshStandardMaterial color="#101e2d" metalness={.4} /></mesh>
+    <mesh position={[0, .07, -3.4]}><boxGeometry args={[2.5, .05, 4]} /><meshBasicMaterial color="#193047" /></mesh>
+    {towers.map((t, i) => <Tower key={i} position={t.p} height={t.h} width={t.w} color={t.c} seed={t.s} />)}
+    <group position={[0, 0, -5.9]}>
+      <mesh position={[0, 2.5, 0]}><boxGeometry args={[3.4, 5, .45]} /><meshStandardMaterial color="#172b3c" metalness={.66} roughness={.28} /></mesh>
+      <mesh position={[0, 2.55, .24]}><planeGeometry args={[2.8, 4.4]} /><meshBasicMaterial color="#2a8192" transparent opacity={.18} /></mesh>
+      <mesh position={[0, 1.95, .29]}><planeGeometry args={[.95, 1.7]} /><meshBasicMaterial color="#091522" /></mesh>
+      <mesh position={[0, 5.2, 0]}><boxGeometry args={[3.8, .13, .8]} /><meshStandardMaterial color="#294053" metalness={.7} /></mesh>
+      <mesh position={[0, 4.6, .3]}><planeGeometry args={[1.8, .42]} /><meshBasicMaterial color="#69eaf3" transparent opacity={.8} /></mesh>
+      <pointLight position={[0, 3, 1]} color="#37ddeb" intensity={2.5} distance={8} />
+    </group>
+    <Beacon position={[0, 0, -1.65]} />
+    <group position={[-1.5, 0, -2]}><mesh position={[0, .8, 0]}><capsuleGeometry args={[.22, .75, 4, 8]}/><meshStandardMaterial color="#7a9ca1" metalness={.35}/></mesh><mesh position={[0, 1.45, 0]}><sphereGeometry args={[.17, 12, 10]}/><meshStandardMaterial color="#ccdbd7"/></mesh><mesh position={[0, 1.1, -.18]}><boxGeometry args={[.23, .18, .03]}/><meshBasicMaterial color="#d8b981"/></mesh></group>
+  </>
+}
+function districtLayout(zone: Zone) {
+  const blocks = Array.from({ length: 12 }, (_, index) => ({ x: (index % 4 - 1.5) * 4.4, z: (Math.floor(index / 4) - 1) * 5.6 - 2, h: 2.5 + (index * 7 % 5) * .55 }))
+  return zone === 'old-quarter' ? blocks.filter(block => !(block.x > 1 && block.x < 3 && block.z > -3 && block.z < 0)) : blocks
+}
+function ExpandedDistrict({ zone }: { zone: Zone }) {
+  const palette = zone === 'old-quarter' ? { ground: '#211c1b', accent: '#d69065', building: '#382b2a', glow: '#f2b875' }
+    : zone === 'azure-coast' ? { ground: '#102832', accent: '#4bb9c8', building: '#173541', glow: '#7ce5e4' }
+      : zone === 'sector-09' ? { ground: '#171e27', accent: '#e0a85f', building: '#28313a', glow: '#e5ba76' }
+        : { ground: '#10251f', accent: '#65b995', building: '#1c332b', glow: '#8be3b3' }
+  const isCoast = zone === 'azure-coast'
+  const isVerdant = zone === 'verdant'
+  const blocks = useMemo(() => districtLayout(zone), [zone])
+  return <group>
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -.1, 0]}><planeGeometry args={[70, 70]} /><meshStandardMaterial color={palette.ground} roughness={.88} /></mesh>
+    <gridHelper args={[50, 36, palette.accent, '#172b36']} position={[0, -.07, 0]} />
+    {!isCoast && <><mesh position={[0, -.015, 0]}><boxGeometry args={[4.2, .12, 24]} /><meshStandardMaterial color="#111923" roughness={.7} /></mesh><mesh position={[0, .052, 0]}><boxGeometry args={[.055, .015, 23]} /><meshBasicMaterial color={palette.accent} transparent opacity={.5} /></mesh></>}
+    {isCoast && <><mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -.025, -8]}><planeGeometry args={[38, 18]} /><meshStandardMaterial color="#0b4156" metalness={.2} roughness={.24} /></mesh>{[-13,-10,-7,-4].map((z, i) => <mesh key={z} position={[0, .01 + i * .004, z]}><boxGeometry args={[36, .018, .035]} /><meshBasicMaterial color="#58c9d5" transparent opacity={.24}/></mesh>)}<mesh position={[0, .06, -1.4]}><boxGeometry args={[7.4, .22, 8]} /><meshStandardMaterial color="#4f4035" /></mesh></>}
+    {blocks.map((block, index) => <group key={index} position={[block.x, 0, block.z]}>
+      {isVerdant ? <><mesh position={[0, block.h / 2, 0]}><cylinderGeometry args={[.18, .3, block.h, 7]}/><meshStandardMaterial color="#5b4935"/></mesh><mesh position={[0, block.h + .45, 0]}><icosahedronGeometry args={[1.2 + index % 3 * .22, 1]}/><meshStandardMaterial color={index % 2 ? '#346f54' : '#438260'} roughness={.88}/></mesh><pointLight position={[0, block.h + .4, 0]} color={palette.glow} intensity={.22} distance={4}/></>
+      : <><mesh position={[0, block.h / 2, 0]}><boxGeometry args={[2.2, block.h, 2.3]} /><meshStandardMaterial color={palette.building} metalness={zone === 'sector-09' ? .55 : .2} roughness={.5} /></mesh><mesh position={[0, block.h * .55, 1.17]}><planeGeometry args={[1.5, .045]} /><meshBasicMaterial color={index % 3 === 0 ? palette.glow : palette.accent} transparent opacity={.62}/></mesh>{zone === 'old-quarter' && <mesh position={[0, 1.2, 1.3]}><boxGeometry args={[2.8, .12, .8]} /><meshStandardMaterial color="#785344" /></mesh>}{zone === 'sector-09' && <><mesh position={[0, block.h + .1, 0]}><boxGeometry args={[2.5, .08, 2.6]}/><meshBasicMaterial color={palette.accent}/></mesh><pointLight position={[0, block.h + .4, 0]} color={palette.glow} intensity={.3} distance={4}/></>}</>}
+    </group>)}
+    {zone === 'old-quarter' && <><mesh position={[-3.2, 1.35, -1.5]}><boxGeometry args={[.14, 2.7, .14]}/><meshStandardMaterial color="#9a7456"/></mesh><mesh position={[-3.2, 2.72, -1.5]}><boxGeometry args={[4.8, .08, .08]}/><meshStandardMaterial color="#9a7456"/></mesh><mesh position={[0, 2.2, 0]}><boxGeometry args={[5.2, .12, 3.8]}/><meshStandardMaterial color="#59443b"/></mesh></>}
+    {isCoast && <><mesh position={[0, .13, -1.9]}><boxGeometry args={[.07, .26, 7.8]}/><meshStandardMaterial color="#b69b71"/></mesh>{[-3.2,0,3.2].map(x=><mesh key={x} position={[x,.05,-2]}><cylinderGeometry args={[.12,.12,.2,8]}/><meshStandardMaterial color="#c8b285"/></mesh>)}</>}
+    {isVerdant && <><mesh position={[0, 2.5, -3.8]}><boxGeometry args={[9,.18,.18]}/><meshStandardMaterial color="#537e65"/></mesh>{[-3,0,3].map(x=><mesh key={x} position={[x,2.45,-3.7]}><cylinderGeometry args={[.04,.04,2.6,6]}/><meshStandardMaterial color="#547d61"/></mesh>)}</>}
+    <Beacon position={[0, 0, -1.65]} color={palette.glow}/>
+    {zone === 'old-quarter' && <Beacon position={[1.8,0,-2.2]} color="#e8a66e"/>}
+  </group>
+}
+
+function City({ input, look }: WorldProps) {
+  const stationaryLook = useMemo(() => ({ current: { x: 0, y: 0 } }), [])
+  const camera = useGameStore((s) => s.camera)
+  const zone = useGameStore((s) => s.zone)
+  const floor = useGameStore((s) => s.floor)
+  const graphics = useGameStore((s) => s.graphics)
+  const towers = useMemo(() => {
+    const items: TowerData[] = []
+    for (let x = -5; x <= 5; x += 2.5) for (let z = -5; z <= 6; z += 2.8) {
+      if (Math.abs(x) < 2 && z > -2 && z < 3) continue
+      if (Math.abs(x) < 3 && z > 3) continue
+      const n = Math.abs(Math.sin(x * 12.31 + z * 7.17))
+      items.push({ p: [x, 0, z], h: 2.2 + n * 5.2, w: .8 + n * .45, c: n > .72 ? '#38d4e8' : '#50718b', s: Math.floor(n * 9) })
+    }
+    return items
+  }, [])
+  const districtObstacles = useMemo(() => districtLayout(zone).map(block => ({ p: [block.x, 0, block.z] as [number, number, number], w: zone === 'verdant' ? 1.4 : 2.2 })), [zone])
+  const obstacles = zone === 'central' ? towers : ['old-quarter', 'azure-coast', 'sector-09', 'verdant'].includes(zone) ? districtObstacles : []
+  return <>
+    <color attach="background" args={[zone === 'headquarters' || zone === 'institute' ? '#09131e' : '#07101c']} />
+    <fog attach="fog" args={[zone === 'headquarters' || zone === 'institute' ? '#09131e' : '#07101c', 15, 35]} />
+    <ambientLight intensity={.85} color="#7891b0" />
+    <directionalLight position={[-7, 12, 7]} intensity={1.2} color="#b8d9ff" />
+    <pointLight position={[0, 6, -5]} intensity={10} color="#123c70" distance={18} />
+    {zone === 'central' ? <CentralDistrict towers={towers} /> : zone === 'headquarters' || zone === 'institute' ? <Interior zone={zone} floor={floor} /> : <ExpandedDistrict zone={zone} />}
+    <Player input={input} look={look ?? stationaryLook} obstacles={obstacles} zone={zone} />
+    {graphics !== 'battery' && <mesh position={[0, 16, -12]}><sphereGeometry args={[.04]} /><meshBasicMaterial color="#b0deff" /></mesh>}
+    {camera === 'first' && <></>}
+  </>
+}
+export default function World({ input, look }: WorldProps) {
+  const profile = useGameStore(s => s.graphics)
+  const dpr: [number, number] = profile === 'battery' ? [1, 1] : profile === 'performance' ? [1, 2] : [1, 1.5]
+  return <Canvas dpr={dpr} camera={{ position: [0, 3, 5], fov: 57, near: .1, far: 80 }} gl={{ antialias: profile !== 'battery', powerPreference: profile === 'battery' ? 'low-power' : 'high-performance' }}>
+    <City input={input} look={look} />
+  </Canvas>
+}
