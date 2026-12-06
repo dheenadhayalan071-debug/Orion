@@ -59,7 +59,7 @@ describe('authored mission progression', () => {
     expect(restored).toBe(true)
     expect(state.zone).toBe('institute')
     expect(state.floor).toBe(4)
-    expect(state.position).toEqual({ x: 8, z: -8 })
+    expect(state.position).toEqual({ x: 3.8, z: -3.8 })
     expect(state.completed).toEqual(['welcome', 'signal', 'archive'])
     expect(state.storyChoice).toBeNull()
     expect(state.attributes).toEqual({ observation: 5, engineering: 0, insight: 2 })

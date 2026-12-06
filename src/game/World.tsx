@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Canvas, useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { useGameStore, type Zone } from './store'
@@ -28,26 +28,44 @@ function Beacon({ position, color = '#43d9eb' }: { position: [number, number, nu
     <pointLight position={[0, .4, 0]} color={color} intensity={1.2} distance={3} />
   </group>
 }
+function HoloCore({ position }: { position: [number, number, number] }) {
+  const rig = useRef<THREE.Group>(null)
+  useFrame(({ clock }, delta) => { if (rig.current) { rig.current.rotation.y += delta * .28; rig.current.rotation.x = Math.sin(clock.elapsedTime * .45) * .08 } })
+  return <group ref={rig} position={position}>
+    <mesh><icosahedronGeometry args={[.34, 1]}/><meshBasicMaterial color="#6ceaf2" wireframe transparent opacity={.8}/></mesh>
+    <mesh rotation={[Math.PI / 2, .2, 0]}><torusGeometry args={[.53, .018, 6, 48]}/><meshBasicMaterial color="#f2b865"/></mesh>
+    <mesh rotation={[.2, 0, Math.PI / 2]}><torusGeometry args={[.68, .012, 6, 48]}/><meshBasicMaterial color="#60ddec" transparent opacity={.68}/></mesh>
+    <mesh><sphereGeometry args={[.12, 12, 10]}/><meshBasicMaterial color="#f5d99c"/></mesh>
+    <pointLight color="#42d9eb" intensity={1.7} distance={5}/>
+  </group>
+}
 function Player({ input, obstacles, zone, look }: PlayerProps) {
   const group = useRef<THREE.Group>(null)
+  const hero = useRef<THREE.Group>(null)
+  const leftArm = useRef<THREE.Group>(null), rightArm = useRef<THREE.Group>(null)
+  const leftLeg = useRef<THREE.Group>(null), rightLeg = useRef<THREE.Group>(null)
   const lastSave = useRef(0)
   const cameraMode = useGameStore((s) => s.camera)
   const currentZone = useGameStore((s) => s.zone), floor = useGameStore((s) => s.floor), initial = useGameStore((s) => s.position)
   const setPosition = useGameStore((s) => s.setPosition)
   const lastSavedPosition = useRef(initial)
+  const lastLocation = useRef(`${currentZone}:${floor}`)
   useFrame((state, delta) => {
     const avatar = group.current
     if (!avatar) return
     const { x, y } = input.current
-    const speed = 3.4
-    if (Math.abs(x) + Math.abs(y) > .03) {
+    const isMoving = Math.abs(x) + Math.abs(y) > .03
+    const blocked = (px: number, pz: number) => {
+      if (zone === 'headquarters' || zone === 'institute') return Math.abs(px) > 4.1 || Math.abs(pz) > 4.1
+      if (Math.abs(px) > 8 || Math.abs(pz) > 8) return true
+      return obstacles.some((building) => Math.abs(px - building.p[0]) < building.w / 2 + .28 && Math.abs(pz - building.p[2]) < building.w / 2 + .28)
+    }
+    if (isMoving) {
+      const speed = 3.4
       const dx = x * speed * delta, dz = y * speed * delta
-      const blocked = (px: number, pz: number) => {
-        if (zone === 'headquarters' || zone === 'institute') return Math.abs(px) > 4.1 || Math.abs(pz) > 4.1
-        return obstacles.some((building) => Math.abs(px - building.p[0]) < building.w / 2 + .28 && Math.abs(pz - building.p[2]) < building.w / 2 + .28)
-      }
-      const nextX = THREE.MathUtils.clamp(avatar.position.x + dx, -8, 8)
-      const nextZ = THREE.MathUtils.clamp(avatar.position.z + dz, -8, 8)
+      const edge = zone === 'headquarters' || zone === 'institute' ? 3.85 : 7.75
+      const nextX = THREE.MathUtils.clamp(avatar.position.x + dx, -edge, edge)
+      const nextZ = THREE.MathUtils.clamp(avatar.position.z + dz, -edge, edge)
       if (!blocked(nextX, nextZ)) avatar.position.set(nextX, 0, nextZ)
       else {
         if (!blocked(nextX, avatar.position.z)) avatar.position.x = nextX
@@ -55,13 +73,31 @@ function Player({ input, obstacles, zone, look }: PlayerProps) {
       }
       avatar.rotation.y = THREE.MathUtils.damp(avatar.rotation.y, Math.atan2(x, y), 8, delta)
     }
+    const elapsed = state.clock.elapsedTime
+    if (hero.current) hero.current.position.y = isMoving ? Math.abs(Math.sin(elapsed * 9)) * .055 : Math.sin(elapsed * 1.7) * .018
+    if (leftArm.current && rightArm.current && leftLeg.current && rightLeg.current) {
+      const stride = isMoving ? Math.sin(elapsed * 9) * .34 : 0
+      leftArm.current.rotation.x = -stride * .65; rightArm.current.rotation.x = stride * .65
+      leftLeg.current.rotation.x = stride; rightLeg.current.rotation.x = -stride
+    }
     const yaw = look.current.x
     const pitch = look.current.y
-    const distance = cameraMode === 'first' ? .08 : 5.5
-    const target = new THREE.Vector3(avatar.position.x + Math.sin(yaw) * distance, cameraMode === 'first' ? 1.62 - pitch * 2 : 3.2 - pitch * 2, avatar.position.z + Math.cos(yaw) * distance)
-    state.camera.position.lerp(target, 1 - Math.exp(-4 * delta))
-    const focusDistance = cameraMode === 'first' ? 4 : 1.5
-    state.camera.lookAt(new THREE.Vector3(avatar.position.x - Math.sin(yaw) * focusDistance, (cameraMode === 'first' ? 1.6 : 1.15) - pitch * 3, avatar.position.z - Math.cos(yaw) * focusDistance))
+    const firstPerson = cameraMode === 'first'
+    let distance = firstPerson ? .08 : 7.2
+    if (!firstPerson) {
+      for (let candidate = distance; candidate >= .75; candidate -= .25) {
+        if (blocked(avatar.position.x + Math.sin(yaw) * candidate, avatar.position.z + Math.cos(yaw) * candidate)) {
+          distance = Math.max(.55, candidate - .3)
+          break
+        }
+      }
+    }
+    const target = new THREE.Vector3(avatar.position.x + Math.sin(yaw) * distance, firstPerson ? 1.65 - pitch * 2 : 3.7 - pitch * 2, avatar.position.z + Math.cos(yaw) * distance)
+    const locationKey = `${currentZone}:${floor}`
+    if (lastLocation.current !== locationKey) { state.camera.position.copy(target); lastLocation.current = locationKey }
+    else state.camera.position.lerp(target, 1 - Math.exp(-5 * delta))
+    const focusDistance = firstPerson ? 4 : .48
+    state.camera.lookAt(new THREE.Vector3(avatar.position.x - Math.sin(yaw) * focusDistance, (firstPerson ? 1.64 : 1.3) - pitch * 2, avatar.position.z - Math.cos(yaw) * focusDistance))
     lastSave.current += delta
     if (lastSave.current > .35) {
       if (Math.hypot(avatar.position.x - lastSavedPosition.current.x, avatar.position.z - lastSavedPosition.current.z) > .08) {
@@ -72,12 +108,63 @@ function Player({ input, obstacles, zone, look }: PlayerProps) {
     }
   })
   useEffect(() => { if (group.current && Math.hypot(group.current.position.x - initial.x, group.current.position.z - initial.z) > .35) group.current.position.set(initial.x, 0, initial.z); lastSavedPosition.current = initial }, [currentZone, floor, initial])
-  return <group ref={group} visible={cameraMode === 'third'}>
-    <mesh position={[0, .82, 0]}><capsuleGeometry args={[.25, .68, 5, 10]} /><meshStandardMaterial color="#172a3d" metalness={.65} roughness={.34} /></mesh>
-    <mesh position={[0, 1.37, -.02]}><sphereGeometry args={[.19, 16, 12]} /><meshStandardMaterial color="#ced9e3" metalness={.6} roughness={.3} /></mesh>
-    <mesh position={[0, 1.37, -.185]}><sphereGeometry args={[.09, 12, 8]} /><meshBasicMaterial color="#45dff1" /></mesh>
-    <mesh position={[0, .78, .28]}><boxGeometry args={[.26, .5, .025]} /><meshBasicMaterial color="#54e6f5" transparent opacity={.8} /></mesh>
-    <pointLight position={[0, 1.1, 0]} color="#31cae5" intensity={.7} distance={2.7} />
+  const steel = '#8e9ba7', graphite = '#26313e', armor = '#d85a46', gold = '#f0b75e', glow = '#65e8f1'
+  return <group ref={group}>
+    <group ref={hero} visible={cameraMode === 'third'}>
+      {/* Original field exosuit: a readable human silhouette, layered plates, a powered chest core and lit helmet. */}
+      <mesh position={[0, .98, 0]}><capsuleGeometry args={[.26, .62, 6, 12]} /><meshStandardMaterial color={graphite} metalness={.82} roughness={.27} /></mesh>
+      <mesh position={[0, 1.24, .17]}><boxGeometry args={[.48, .53, .18]} /><meshStandardMaterial color={steel} metalness={.88} roughness={.2} /></mesh>
+      <mesh position={[0, 1.31, .274]}><boxGeometry args={[.25, .3, .035]} /><meshStandardMaterial color={armor} metalness={.63} roughness={.24} /></mesh>
+      <mesh position={[0, 1.33, .31]} rotation={[0, 0, 0]}><torusGeometry args={[.125, .025, 8, 24]} /><meshBasicMaterial color={gold} /></mesh>
+      <mesh position={[0, 1.33, .32]}><sphereGeometry args={[.073, 16, 12]} /><meshBasicMaterial color={glow} /></mesh>
+      <pointLight position={[0, 1.3, .48]} color={glow} intensity={.8} distance={1.4} />
+      <group position={[0, 1.73, 0]}>
+        <mesh><sphereGeometry args={[.225, 20, 16]} /><meshStandardMaterial color={steel} metalness={.9} roughness={.2} /></mesh>
+        <mesh position={[0, -.025, .19]} scale={[1.42, .56, .18]}><sphereGeometry args={[.15, 16, 12]} /><meshBasicMaterial color={glow} /></mesh>
+        <mesh position={[0, -.12, .105]}><boxGeometry args={[.27, .035, .17]} /><meshStandardMaterial color={armor} metalness={.7} roughness={.25} /></mesh>
+      </group>
+      {[-1, 1].map(side => <group key={side} position={[side * .35, 1.48, 0]}>
+        <mesh rotation={[0, 0, side * -.14]}><icosahedronGeometry args={[.255, 1]} /><meshStandardMaterial color={armor} metalness={.68} roughness={.25} /></mesh>
+        <mesh position={[side * .035, -.12, .12]}><boxGeometry args={[.1, .08, .06]} /><meshBasicMaterial color={gold} /></mesh>
+      </group>)}
+      <group ref={leftArm} position={[-.43, 1.12, 0]}>
+        <mesh position={[0, -.16, 0]} rotation={[0, 0, -.08]}><capsuleGeometry args={[.105, .42, 4, 8]} /><meshStandardMaterial color={graphite} metalness={.7} roughness={.3} /></mesh>
+        <mesh position={[-.03, -.28, .065]}><boxGeometry args={[.2, .18, .19]} /><meshStandardMaterial color={steel} metalness={.82} roughness={.24} /></mesh>
+        <mesh position={[0, -.43, .02]}><sphereGeometry args={[.1, 12, 10]} /><meshStandardMaterial color={armor} metalness={.65} roughness={.25} /></mesh>
+        <mesh position={[0, -.25, .135]}><boxGeometry args={[.13, .035, .025]} /><meshBasicMaterial color={glow} /></mesh>
+      </group>
+      <group ref={rightArm} position={[.43, 1.12, 0]}>
+        <mesh position={[0, -.16, 0]} rotation={[0, 0, .08]}><capsuleGeometry args={[.105, .42, 4, 8]} /><meshStandardMaterial color={graphite} metalness={.7} roughness={.3} /></mesh>
+        <mesh position={[.03, -.28, .065]}><boxGeometry args={[.2, .18, .19]} /><meshStandardMaterial color={steel} metalness={.82} roughness={.24} /></mesh>
+        <mesh position={[0, -.43, .02]}><sphereGeometry args={[.1, 12, 10]} /><meshStandardMaterial color={armor} metalness={.65} roughness={.25} /></mesh>
+        <mesh position={[0, -.25, .135]}><boxGeometry args={[.13, .035, .025]} /><meshBasicMaterial color={gold} /></mesh>
+      </group>
+      <group ref={leftLeg} position={[-.16, .56, 0]}>
+        <mesh position={[0, -.16, 0]}><capsuleGeometry args={[.12, .37, 4, 8]} /><meshStandardMaterial color={graphite} metalness={.75} roughness={.3} /></mesh>
+        <mesh position={[0, -.42, .065]}><boxGeometry args={[.24, .15, .38]} /><meshStandardMaterial color={steel} metalness={.72} roughness={.29} /></mesh>
+        <mesh position={[0, -.27, .12]}><boxGeometry args={[.19, .035, .035]} /><meshBasicMaterial color={armor} /></mesh>
+      </group>
+      <group ref={rightLeg} position={[.16, .56, 0]}>
+        <mesh position={[0, -.16, 0]}><capsuleGeometry args={[.12, .37, 4, 8]} /><meshStandardMaterial color={graphite} metalness={.75} roughness={.3} /></mesh>
+        <mesh position={[0, -.42, .065]}><boxGeometry args={[.24, .15, .38]} /><meshStandardMaterial color={steel} metalness={.72} roughness={.29} /></mesh>
+        <mesh position={[0, -.27, .12]}><boxGeometry args={[.19, .035, .035]} /><meshBasicMaterial color={armor} /></mesh>
+      </group>
+      <group position={[0, 1.17, -.22]}>
+        <mesh><boxGeometry args={[.52, .5, .12]} /><meshStandardMaterial color="#202b37" metalness={.8} roughness={.3} /></mesh>
+        <mesh position={[0, .11, -.075]}><boxGeometry args={[.34, .07, .035]} /><meshBasicMaterial color={glow} /></mesh>
+        <mesh position={[-.17, -.12, -.08]}><sphereGeometry args={[.075, 12, 8]} /><meshBasicMaterial color={armor} /></mesh>
+        <mesh position={[.17, -.12, -.08]}><sphereGeometry args={[.075, 12, 8]} /><meshBasicMaterial color={gold} /></mesh>
+        <pointLight position={[0, -.05, -.3]} color="#ef704a" intensity={.55} distance={1.5} />
+      </group>
+    </group>
+    <group visible={cameraMode === 'first'}>
+      {[-1, 1].map(side => <group key={side} position={[side * .3, .93, -.28]} rotation={[0, 0, side * .18]}>
+        <mesh position={[0, -.08, -.14]} rotation={[.32, 0, side * -.12]}><capsuleGeometry args={[.115, .42, 4, 8]}/><meshStandardMaterial color="#a6b2bd" metalness={.86} roughness={.2}/></mesh>
+        <mesh position={[side * .03, -.22, -.34]}><boxGeometry args={[.21, .18, .24]}/><meshStandardMaterial color="#d85a46" metalness={.68} roughness={.24}/></mesh>
+        <mesh position={[side * .03, -.2, -.47]}><sphereGeometry args={[.09, 12, 10]}/><meshBasicMaterial color="#65e8f1"/></mesh>
+        <pointLight position={[side * .03, -.2, -.52]} color="#65e8f1" intensity={.25} distance={.75}/>
+      </group>)}
+    </group>
   </group>
 }
 
@@ -113,6 +200,12 @@ function Interior({ zone, floor }: { zone: Zone; floor: number }) {
     {zone === 'headquarters' && floor === 3 && <group position={[2.1, .4, -2.8]}><mesh><boxGeometry args={[1.35, .8, .5]} /><meshStandardMaterial color="#253842" /></mesh><mesh position={[0, .5, -.12]}><boxGeometry args={[1.1, .035, .25]} /><meshBasicMaterial color="#b3dbdc" /></mesh></group>}
     {zone === 'headquarters' && floor === 4 && <group position={[-2.5, 0, -2.6]}><mesh position={[0, 1.35, 0]}><cylinderGeometry args={[.12, .18, 2.7, 12]} /><meshStandardMaterial color="#344d58" metalness={.7} /></mesh><mesh position={[0, 2.8, 0]}><torusGeometry args={[.75, .045, 8, 36]} /><meshBasicMaterial color="#e5cc91" /></mesh><mesh position={[0, 2.8, 0]}><sphereGeometry args={[.14, 16, 12]} /><meshBasicMaterial color="#e5cc91" /></mesh><pointLight position={[0, 2.7, 0]} color="#e8c983" intensity={2} distance={5}/></group>}
     {zone === 'institute' && <group position={[2.3, 1.1, -3.6]}><mesh><boxGeometry args={[1.45, 2, .12]} /><meshStandardMaterial color="#31444b" /></mesh>{[-.4, 0, .4].map(x => <mesh key={x} position={[x, 0, .08]}><planeGeometry args={[.24, 1.25]} /><meshBasicMaterial color="#9baf9e" transparent opacity={.6} /></mesh>)}</group>}
+    {zone === 'institute' && <group>
+      <group position={[0, 3.35, -4.25]}><mesh><boxGeometry args={[5.8, 2.35, .14]}/><meshStandardMaterial color="#101e29" metalness={.72} roughness={.24}/></mesh><mesh position={[0, 0, .085]}><planeGeometry args={[5.48, 2.05]}/><meshBasicMaterial color="#082d3b"/></mesh><mesh position={[0, .67, .1]}><planeGeometry args={[4.8, .025]}/><meshBasicMaterial color="#e4a75c"/></mesh>{[-1.8,-.9,0,.9,1.8].map((x,i)=><mesh key={x} position={[x, -.08 + (i%2)*.12, .11]}><planeGeometry args={[.42, .85 + (i%3)*.22]}/><meshBasicMaterial color={i===2?'#67e5e8':'#398b9a'} transparent opacity={.58}/></mesh>)}{[-2.2,2.2].map(x=><mesh key={x} position={[x, -.72, .12]}><planeGeometry args={[.85,.035]}/><meshBasicMaterial color="#7de4df" transparent opacity={.8}/></mesh>)}</group>
+      <group position={[-3.55, 1.25, -2.4]}>{[0, .62, 1.24, 1.86].map(y=><mesh key={y} position={[0,y,0]}><boxGeometry args={[.55,.08,.75]}/><meshStandardMaterial color="#47616a"/></mesh>)}<mesh position={[0,.85,.05]}><boxGeometry args={[.62,1.85,.8]}/><meshBasicMaterial color="#e14f3c" transparent opacity={.16}/></mesh></group>
+      <mesh position={[3.82, 2.4, -2.7]}><cylinderGeometry args={[.16,.16,4.2,12]}/><meshStandardMaterial color="#45545a" metalness={.78}/></mesh><mesh position={[3.81, 4.2, -2.7]}><sphereGeometry args={[.32,16,12]}/><meshBasicMaterial color="#f0b75e"/></mesh><pointLight position={[3.8,4.2,-2.7]} color="#ec9b58" intensity={.7} distance={3}/>
+      <HoloCore position={[0, 1.84, -1.65]}/>
+    </group>}
     <Beacon position={[0, 0, -1.65]} color={tint} />
     <mesh position={[0, .02, 3.2]}><boxGeometry args={[2.3, .03, .7]} /><meshStandardMaterial color="#243943" /></mesh>
     <group position={[0, 0, 3.15]}><mesh position={[0, 1.15, 0]}><cylinderGeometry args={[.12, .12, 2.3, 12]} /><meshStandardMaterial color="#516b73" metalness={.7}/></mesh><mesh position={[0, 2.2, 0]}><torusGeometry args={[.43, .04, 8, 24]}/><meshBasicMaterial color="#62dce4"/></mesh><pointLight position={[0, 1, 0]} color="#60dce7" intensity={.6} distance={3}/></group>
@@ -221,10 +314,29 @@ function City({ input, look }: WorldProps) {
     {camera === 'first' && <></>}
   </>
 }
+class SceneErrorBoundary extends Component<{ children: ReactNode; onError: () => void }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  componentDidCatch() { this.props.onError() }
+  render() { return this.state.failed ? null : this.props.children }
+}
+
 export default function World({ input, look }: WorldProps) {
   const profile = useGameStore(s => s.graphics)
-  const dpr: [number, number] = profile === 'battery' ? [1, 1] : profile === 'performance' ? [1, 2] : [1, 1.5]
-  return <Canvas dpr={dpr} camera={{ position: [0, 3, 5], fov: 57, near: .1, far: 80 }} gl={{ antialias: profile !== 'battery', powerPreference: profile === 'battery' ? 'low-power' : 'high-performance' }}>
+  const [canvasGeneration, setCanvasGeneration] = useState(0)
+  const [contextLost, setContextLost] = useState(false)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const dpr: [number, number] = profile === 'battery' ? [1, 1] : profile === 'performance' ? [1, 1.5] : [1, 1.25]
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const handleLost = (event: Event) => { event.preventDefault(); setContextLost(true) }
+    const handleRestored = () => { setContextLost(false); setCanvasGeneration(value => value + 1) }
+    canvas.addEventListener('webglcontextlost', handleLost)
+    canvas.addEventListener('webglcontextrestored', handleRestored)
+    return () => { canvas.removeEventListener('webglcontextlost', handleLost); canvas.removeEventListener('webglcontextrestored', handleRestored) }
+  }, [canvasGeneration])
+  return <div className="world-canvas-shell"><SceneErrorBoundary key={canvasGeneration} onError={() => setContextLost(true)}><Canvas dpr={dpr} camera={{ position: [0, 3, 5], fov: 55, near: .1, far: 90 }} gl={{ antialias: profile === 'performance', powerPreference: profile === 'battery' ? 'low-power' : 'default', failIfMajorPerformanceCaveat: false }} onCreated={({ gl }) => { canvasRef.current = gl.domElement }}>
     <City input={input} look={look} />
-  </Canvas>
+  </Canvas></SceneErrorBoundary>{contextLost && <div className="webgl-recovery" role="alert"><div><span>GRAPHICS PAUSED</span><p>The 3D view could not render. Your local progress is safe.</p><button onClick={() => { setContextLost(false); setCanvasGeneration(value => value + 1) }}>RESTART 3D VIEW</button></div></div>}</div>
 }

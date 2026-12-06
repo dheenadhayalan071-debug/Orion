@@ -54,7 +54,7 @@ function MenuScreen({ onStart, hasSave }: { onStart: () => void; hasSave: boolea
       <h1>THE<br /><span>PROTOCOL</span></h1>
       <p className="hero-subtitle">A world waiting to be discovered.<br />An intelligence waiting to be understood.</p>
       <div className="hero-actions"><button className="primary-button" onClick={() => { ensureAtmosphere(); onStart() }}><Play size={15} fill="currentColor" /> {hasSave ? 'RESUME YOUR STORY' : 'BEGIN YOUR STORY'} <ChevronRight size={16} /></button><button className="text-button" onClick={() => setShowSettings(true)}>EXPERIENCE SETTINGS <ArrowUpRight size={13} /></button></div>
-      <div className="chapter-preview"><div className="chapter-number">01</div><div><span className="micro-label">CHAPTER ONE</span><strong>THE INVITATION</strong></div><span className="chapter-line" /><span className="chapter-time">~ 12 MIN</span></div>
+      <div className="chapter-preview"><div className="chapter-number">01</div><div><span className="micro-label">FIVE-CHAPTER CAMPAIGN</span><strong>THE INVITATION</strong></div><span className="chapter-line" /><span className="chapter-time">15 MISSIONS</span></div>
     </section>
     <div className="menu-footer"><span>YOUR WORLD. YOUR INTELLIGENCE. YOUR DECISIONS.</span><span className="menu-footer-actions">{installPrompt && <button className="install-button" onClick={() => void install()}>INSTALL APP <ArrowDown size={12}/></button>}<span className="offline-note"><span className="tiny-dot" /> OFFLINE READY</span></span></div>
     {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
@@ -203,6 +203,7 @@ function GameScreen() {
   const completed = useGameStore(s => s.completed), discoveries = useGameStore(s => s.discoveries), memories = useGameStore(s => s.memories), inventory = useGameStore(s => s.inventory)
   const zone = useGameStore(s => s.zone), floor = useGameStore(s => s.floor), leftHanded = useGameStore(s => s.leftHanded)
   const remember = useGameStore(s => s.remember), travel = useGameStore(s => s.travel), setGameFloor = useGameStore(s => s.setFloor)
+  useEffect(() => { input.current = { x: 0, y: 0 }; look.current = { x: 0, y: 0 } }, [zone, floor])
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLElement && (e.target.isContentEditable || ['INPUT', 'TEXTAREA'].includes(e.target.tagName))) return
